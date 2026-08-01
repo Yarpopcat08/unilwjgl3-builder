@@ -1,0 +1,220 @@
+diff --git a/modules/lwjgl/zstd/src/main/c/dictBuilder/cover.c b/modules/lwjgl/zstd/src/main/c/dictBuilder/cover.c
+index 2ef33c7..a17d8ee 100644
+--- a/modules/lwjgl/zstd/src/main/c/dictBuilder/cover.c
++++ b/modules/lwjgl/zstd/src/main/c/dictBuilder/cover.c
+@@ -47,6 +47,10 @@
+ #include "../zdict.h"
+ #include "cover.h"
+ 
++#if defined(__ANDROID__)
++#include "qsort.h"
++#endif
++
+ /*-*************************************
+ *  Constants
+ ***************************************/
+diff --git a/modules/lwjgl/zstd/src/main/c/dictBuilder/qsort.c b/modules/lwjgl/zstd/src/main/c/dictBuilder/qsort.c
+new file mode 100644
+index 0000000..e3dcc61
+--- /dev/null
++++ b/modules/lwjgl/zstd/src/main/c/dictBuilder/qsort.c
+@@ -0,0 +1,155 @@
++#include "qsort.h"
++
++#define MIN(a, b) ((a) < (b) ? (a) : (b))
++
++static inline void swapfunc(char *a, char *b, size_t size)
++{
++    while (size--) {
++        char t = *a;
++        *a++ = *b;
++        *b++ = t;
++    }
++}
++
++#define CMP(ctx, a, b) (cmp((a), (b), (ctx)))
++
++static inline char *med3(
++    char *a,
++    char *b,
++    char *c,
++    qsort_r_cmp_t *cmp,
++    void *ctx)
++{
++    return CMP(ctx, a, b) < 0
++        ? (CMP(ctx, b, c) < 0 ? b
++            : (CMP(ctx, a, c) < 0 ? c : a))
++        : (CMP(ctx, b, c) > 0 ? b
++            : (CMP(ctx, a, c) < 0 ? a : c));
++}
++
++static void local_qsort(
++    void *base,
++    size_t n,
++    size_t size,
++    qsort_r_cmp_t *cmp,
++    void *ctx)
++{
++    char *pa, *pb, *pc, *pd, *pl, *pm, *pn;
++    size_t d1, d2;
++    int cmp_result;
++
++    if (n < 2)
++        return;
++
++loop:
++
++    if (n < 7) {
++        for (pm = (char *)base + size;
++             pm < (char *)base + n * size;
++             pm += size)
++        {
++            for (pl = pm;
++                 pl > (char *)base &&
++                 CMP(ctx, pl - size, pl) > 0;
++                 pl -= size)
++            {
++                swapfunc(pl, pl - size, size);
++            }
++        }
++        return;
++    }
++
++    pm = (char *)base + (n / 2) * size;
++
++    pl = (char *)base;
++    pn = (char *)base + (n - 1) * size;
++
++    if (n > 40) {
++        size_t d = (n / 8) * size;
++        pl = med3(pl, pl + d, pl + 2 * d, cmp, ctx);
++        pm = med3(pm - d, pm, pm + d, cmp, ctx);
++        pn = med3(pn - 2 * d, pn - d, pn, cmp, ctx);
++    }
++
++    pm = med3(pl, pm, pn, cmp, ctx);
++
++    swapfunc((char *)base, pm, size);
++
++    pa = pb = (char *)base + size;
++    pc = pd = (char *)base + (n - 1) * size;
++
++    for (;;) {
++
++        while (pb <= pc &&
++              (cmp_result = CMP(ctx, pb, base)) <= 0)
++        {
++            if (cmp_result == 0) {
++                swapfunc(pa, pb, size);
++                pa += size;
++            }
++            pb += size;
++        }
++
++        while (pb <= pc &&
++              (cmp_result = CMP(ctx, pc, base)) >= 0)
++        {
++            if (cmp_result == 0) {
++                swapfunc(pc, pd, size);
++                pd -= size;
++            }
++            pc -= size;
++        }
++
++        if (pb > pc)
++            break;
++
++        swapfunc(pb, pc, size);
++        pb += size;
++        pc -= size;
++    }
++
++    pn = (char *)base + n * size;
++
++    d1 = MIN((size_t)(pa - (char *)base),
++             (size_t)(pb - pa));
++    swapfunc((char *)base, pb - d1, d1);
++
++    d1 = MIN((size_t)(pd - pc),
++             (size_t)(pn - pd - (ptrdiff_t)size));
++    swapfunc(pb, pn - d1, d1);
++
++    d1 = pb - pa;
++    d2 = pd - pc;
++
++    if (d1 <= d2) {
++
++        if (d1 > size)
++            local_qsort(base, d1 / size, size, cmp, ctx);
++
++        if (d2 > size) {
++            base = pn - d2;
++            n = d2 / size;
++            goto loop;
++        }
++
++    } else {
++
++        if (d2 > size)
++            local_qsort(pn - d2, d2 / size, size, cmp, ctx);
++
++        if (d1 > size) {
++            n = d1 / size;
++            goto loop;
++        }
++    }
++}
++
++void qsort_r(
++    void *base,
++    size_t count,
++    size_t size,
++    qsort_r_cmp_t *cmp,
++    void *userdata)
++{
++    local_qsort(base, count, size, cmp, userdata);
++}
+\ No newline at end of file
+diff --git a/modules/lwjgl/zstd/src/main/c/dictBuilder/qsort.h b/modules/lwjgl/zstd/src/main/c/dictBuilder/qsort.h
+new file mode 100644
+index 0000000..a728f29
+--- /dev/null
++++ b/modules/lwjgl/zstd/src/main/c/dictBuilder/qsort.h
+@@ -0,0 +1,36 @@
++#ifndef QSORT_R_H
++#define QSORT_R_H
++
++#ifndef ZSTD_QSORT_H
++#define ZSTD_QSORT_H
++#include <stddef.h>
++
++#endif //ZSTD_QSORT_H
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef int qsort_r_cmp_t(const void *a, const void *b, void *userdata);
++
++/**
++ * Sort an array using quicksort.
++ *
++ * @param base      Pointer to the first element.
++ * @param count     Number of elements.
++ * @param size      Size of each element.
++ * @param cmp       Comparison function.
++ * @param userdata  Passed unchanged to every comparator invocation.
++ */
++void qsort_r(
++    void *base,
++    size_t count,
++    size_t size,
++    qsort_r_cmp_t *cmp,
++    void *userdata
++);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+\ No newline at end of file
